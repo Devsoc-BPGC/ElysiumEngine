@@ -5,7 +5,9 @@
 #include "CoreMath.hpp"
 #include "Texture.hpp"
 #include <SFML/Graphics/Color.hpp>
+#include <SFML/Graphics/Rect.hpp>
 #include <SFML/System/Vector2.hpp>
+#include <string>
 
 class SpriteRenderer : public Component {
 public:
@@ -22,6 +24,11 @@ public:
   float LocalRotationOffset = 0.0f; // in degrees
   Vec2 LocalScaleOffset = {1.0f, 1.0f};
   Vec2 Pivot = {0.5f, 0.5f}; // Normalized origin: 0.5 = center, 0.0 = top-left
+
+  // Sub-sprite region & pivot settings
+  std::string RegionName;
+  sf::IntRect CustomRect{{0, 0}, {0, 0}};
+  bool UseRegionPivot = true;
 
   SpriteRenderer() = default;
   SpriteRenderer(sf::Color col, sf::Vector2f sz)

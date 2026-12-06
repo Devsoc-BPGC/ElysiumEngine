@@ -5,6 +5,7 @@
 namespace Elysium {
 
 AssetMetadata AssetManager::s_NullMetadata;
+TextureMetadata AssetManager::s_NullTextureMetadata;
 
 AssetType GetAssetTypeFromPath(const std::filesystem::path &path) {
   std::string ext = path.extension().string();
@@ -60,6 +61,7 @@ void AssetManager::Shutdown() {
   std::lock_guard<std::mutex> lock(m_RegistryMutex);
   m_Registry.clear();
   m_PathToHandle.clear();
+  m_TextureMetadata.clear();
   ELYSIUM_CORE_INFO("AssetManager shutdown complete.");
 }
 
@@ -81,6 +83,7 @@ void AssetManager::ReloadProjectAssets(const std::filesystem::path &projectAsset
     std::lock_guard<std::mutex> lock(m_RegistryMutex);
     m_Registry.clear();
     m_PathToHandle.clear();
+    m_TextureMetadata.clear();
     m_AssetDirectory = projectAssetDirectory;
 
     std::error_code ec;
@@ -100,6 +103,45 @@ std::filesystem::path AssetManager::NormalizePath(const std::filesystem::path &p
   std::filesystem::path p = path.lexically_normal();
   std::string s = p.generic_string();
   return std::filesystem::path(s);
+}
+
+std::filesystem::path AssetManager::ResolveFullPathUnlocked(const std::filesystem::path &assetPath) const {
+  std::error_code ec;
+  std::filesystem::path fullPath = assetPath.is_absolute()
+                                       ? assetPath
+                                       : (m_AssetDirectory / assetPath);
+  if (!std::filesystem::exists(fullPath, ec) && std::filesystem::exists(assetPath, ec)) {
+    fullPath = assetPath;
+  }
+  return fullPath;
+}
+
+TextureMetadata &AssetManager::GetOrLoadTextureMetadataUnlocked(AssetHandle handle) const {
+  auto regIt = m_Registry.find(handle);
+  if (regIt == m_Registry.end() || regIt->second.type != AssetType::Texture) {
+    s_NullTextureMetadata = TextureMetadata{};
+    return s_NullTextureMetadata;
+  }
+
+  auto metaIt = m_TextureMetadata.find(handle);
+  if (metaIt != m_TextureMetadata.end()) {
+    return metaIt->second;
+  }
+
+  TextureMetadata texMeta;
+  texMeta.TextureHandle = handle;
+
+  std::filesystem::path fullPath = ResolveFullPathUnlocked(regIt->second.filePath);
+  std::filesystem::path sidecarPath = TextureMetadataSerializer::GetMetaPath(fullPath);
+  std::error_code ec;
+  if (!sidecarPath.empty() && std::filesystem::exists(sidecarPath, ec)) {
+    TextureMetadataSerializer::Deserialize(sidecarPath, texMeta);
+    texMeta.TextureHandle = handle;
+  }
+
+  auto [insertedIt, inserted] = m_TextureMetadata.emplace(handle, std::move(texMeta));
+  (void)inserted;
+  return insertedIt->second;
 }
 
 AssetHandle AssetManager::RegisterAsset(const std::filesystem::path &path,
@@ -130,8 +172,32 @@ AssetHandle AssetManager::RegisterAsset(const std::filesystem::path &path,
     return it->second;
   }
 
-  AssetHandle handle = (static_cast<uint64_t>(desiredHandle) != 0) ? desiredHandle : UUID();
   AssetType assetType = (type != AssetType::None) ? type : GetAssetTypeFromPath(relPath);
+  AssetHandle handle = desiredHandle;
+
+  std::optional<TextureMetadata> loadedTexMeta;
+  if (assetType == AssetType::Texture) {
+    std::filesystem::path fullPath = ResolveFullPathUnlocked(relPath);
+    if (!std::filesystem::exists(fullPath, ec) && std::filesystem::exists(path, ec)) {
+      fullPath = path;
+    }
+    std::filesystem::path sidecarPath = TextureMetadataSerializer::GetMetaPath(fullPath);
+    if (!sidecarPath.empty() && std::filesystem::exists(sidecarPath, ec)) {
+      TextureMetadata sidecarMeta;
+      if (TextureMetadataSerializer::Deserialize(sidecarPath, sidecarMeta)) {
+        if (static_cast<uint64_t>(handle) == 0 &&
+            static_cast<uint64_t>(sidecarMeta.TextureHandle) != 0 &&
+            m_Registry.find(sidecarMeta.TextureHandle) == m_Registry.end()) {
+          handle = sidecarMeta.TextureHandle;
+        }
+        loadedTexMeta = std::move(sidecarMeta);
+      }
+    }
+  }
+
+  if (static_cast<uint64_t>(handle) == 0) {
+    handle = UUID();
+  }
 
   AssetMetadata meta;
   meta.handle = handle;
@@ -141,6 +207,11 @@ AssetHandle AssetManager::RegisterAsset(const std::filesystem::path &path,
 
   m_Registry[handle] = meta;
   m_PathToHandle[normPath] = handle;
+
+  if (loadedTexMeta.has_value()) {
+    loadedTexMeta->TextureHandle = handle;
+    m_TextureMetadata[handle] = std::move(*loadedTexMeta);
+  }
 
   ELYSIUM_CORE_TRACE("AssetManager: Registered [{}] '{}' as handle {}",
                      AssetTypeToString(assetType), normPath, static_cast<uint64_t>(handle));
@@ -157,6 +228,7 @@ bool AssetManager::UnregisterAsset(AssetHandle handle) {
   }
 
   m_PathToHandle.erase(it->second.filePath.generic_string());
+  m_TextureMetadata.erase(handle);
   m_Registry.erase(it);
   return true;
 }
@@ -207,6 +279,86 @@ AssetMetadata &AssetManager::GetMetadata(AssetHandle handle) {
   return s_NullMetadata;
 }
 
+TextureMetadata &AssetManager::GetTextureMetadata(AssetHandle handle) {
+  std::lock_guard<std::mutex> lock(m_RegistryMutex);
+  return GetOrLoadTextureMetadataUnlocked(handle);
+}
+
+const TextureMetadata &AssetManager::GetTextureMetadata(AssetHandle handle) const {
+  std::lock_guard<std::mutex> lock(m_RegistryMutex);
+  auto regIt = m_Registry.find(handle);
+  if (regIt == m_Registry.end() || regIt->second.type != AssetType::Texture) {
+    static const TextureMetadata s_EmptyTextureMetadata;
+    return s_EmptyTextureMetadata;
+  }
+  return GetOrLoadTextureMetadataUnlocked(handle);
+}
+
+bool AssetManager::SaveTextureMetadata(AssetHandle handle) {
+  TextureMetadata metaCopy;
+  std::filesystem::path fullPath;
+
+  {
+    std::lock_guard<std::mutex> cacheLock(m_CacheMutex);
+    std::lock_guard<std::mutex> regLock(m_RegistryMutex);
+
+    auto regIt = m_Registry.find(handle);
+    if (regIt == m_Registry.end() || regIt->second.type != AssetType::Texture) {
+      ELYSIUM_CORE_WARN("AssetManager::SaveTextureMetadata: Texture handle {} not found in registry",
+                        static_cast<uint64_t>(handle));
+      return false;
+    }
+
+    TextureMetadata &texMeta = GetOrLoadTextureMetadataUnlocked(handle);
+    texMeta.TextureHandle = handle;
+    metaCopy = texMeta;
+    fullPath = ResolveFullPathUnlocked(regIt->second.filePath);
+
+    auto cacheIt = m_TextureCache.find(handle);
+    if (cacheIt != m_TextureCache.end() && cacheIt->second) {
+      cacheIt->second->setSmooth(texMeta.FilterSmooth);
+    }
+  }
+
+  return TextureMetadataSerializer::SerializeForTexture(metaCopy, fullPath);
+}
+
+bool AssetManager::SaveTextureMetadata(AssetHandle handle, const TextureMetadata &metadata) {
+  {
+    std::lock_guard<std::mutex> cacheLock(m_CacheMutex);
+    std::lock_guard<std::mutex> regLock(m_RegistryMutex);
+
+    auto regIt = m_Registry.find(handle);
+    if (regIt == m_Registry.end() || regIt->second.type != AssetType::Texture) {
+      ELYSIUM_CORE_WARN("AssetManager::SaveTextureMetadata: Texture handle {} not found in registry",
+                        static_cast<uint64_t>(handle));
+      return false;
+    }
+
+    TextureMetadata stored = metadata;
+    stored.TextureHandle = handle;
+    m_TextureMetadata[handle] = std::move(stored);
+  }
+
+  return SaveTextureMetadata(handle);
+}
+
+void AssetManager::ApplyTextureMetadata(AssetHandle handle) {
+  std::lock_guard<std::mutex> cacheLock(m_CacheMutex);
+  std::lock_guard<std::mutex> regLock(m_RegistryMutex);
+
+  auto regIt = m_Registry.find(handle);
+  if (regIt == m_Registry.end() || regIt->second.type != AssetType::Texture) {
+    return;
+  }
+
+  const TextureMetadata &texMeta = GetOrLoadTextureMetadataUnlocked(handle);
+  auto cacheIt = m_TextureCache.find(handle);
+  if (cacheIt != m_TextureCache.end() && cacheIt->second) {
+    cacheIt->second->setSmooth(texMeta.FilterSmooth);
+  }
+}
+
 void AssetManager::ScanAssetDirectory() {
   std::filesystem::path root;
   {
@@ -222,7 +374,11 @@ void AssetManager::ScanAssetDirectory() {
   for (const auto &entry : std::filesystem::recursive_directory_iterator(root, ec)) {
     if (entry.is_regular_file()) {
       std::filesystem::path p = entry.path();
-      if (p.filename() == "assets.meta" || p.extension() == ".meta") {
+      std::string ext = p.extension().string();
+      std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+      });
+      if (p.filename() == "assets.meta" || ext == ".meta" || ext == ".elymeta") {
         continue;
       }
       AssetType type = GetAssetTypeFromPath(p);
@@ -299,6 +455,7 @@ std::shared_ptr<sf::Texture> AssetManager::Load<sf::Texture>(AssetHandle handle)
   }
 
   std::filesystem::path fullPath;
+  bool filterSmooth = false;
   {
     std::lock_guard<std::mutex> lock(m_RegistryMutex);
     auto it = m_Registry.find(handle);
@@ -307,12 +464,9 @@ std::shared_ptr<sf::Texture> AssetManager::Load<sf::Texture>(AssetHandle handle)
                         static_cast<uint64_t>(handle));
       return nullptr;
     }
-    fullPath = it->second.filePath.is_absolute()
-                   ? it->second.filePath
-                   : (m_AssetDirectory / it->second.filePath);
-    if (!std::filesystem::exists(fullPath) && std::filesystem::exists(it->second.filePath)) {
-      fullPath = it->second.filePath;
-    }
+    fullPath = ResolveFullPathUnlocked(it->second.filePath);
+    const TextureMetadata &texMeta = GetOrLoadTextureMetadataUnlocked(handle);
+    filterSmooth = texMeta.FilterSmooth;
   }
 
   auto texture = std::make_shared<sf::Texture>();
@@ -321,6 +475,8 @@ std::shared_ptr<sf::Texture> AssetManager::Load<sf::Texture>(AssetHandle handle)
                        fullPath.string());
     return nullptr;
   }
+
+  texture->setSmooth(filterSmooth);
 
   {
     std::lock_guard<std::mutex> lock(m_CacheMutex);
