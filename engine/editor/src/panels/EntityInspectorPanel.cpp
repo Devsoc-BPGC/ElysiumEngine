@@ -421,7 +421,6 @@ void EntityInspectorPanel::DrawCollidersComponent(EditorContext &context,
 
 void EntityInspectorPanel::DrawSpriteRendererComponent(EditorContext &context,
                                                        GameObject &entity) {
-  (void)context;
   auto *sprite = entity.GetComponent<SpriteRenderer>();
   if (!sprite)
     return;
@@ -482,49 +481,89 @@ void EntityInspectorPanel::DrawSpriteRendererComponent(EditorContext &context,
                                 static_cast<uint8_t>(color[3] * 255.0f));
     }
 
-    // Helper lambda to assign and synchronize texture on sprite renderer with undo/redo
+    // Helper struct & lambda to assign and synchronize texture + region on sprite renderer with undo/redo
+    struct SpriteTextureAssignment {
+      AssetHandle handle = 0;
+      std::string regionName;
+    };
+
+    auto applyTextureState = [](GameObject &g, const SpriteTextureAssignment &state) {
+      auto *s = g.GetComponent<SpriteRenderer>();
+      if (!s)
+        return;
+
+      s->SetTextureHandle(state.handle);
+      s->RegionName = state.regionName;
+      if (static_cast<uint64_t>(state.handle) != 0) {
+        auto loadedTex = AssetManager::Get().Load<sf::Texture>(state.handle);
+        if (loadedTex) {
+          s->texture = std::make_shared<const Texture>(*loadedTex);
+          s->isTextured = true;
+        }
+      } else {
+        s->texture = nullptr;
+        s->isTextured = false;
+      }
+    };
+
     auto applyTexture = [&](AssetHandle newHandle, const std::filesystem::path &debugPath = "") {
       AssetHandle oldHandle = sprite->textureHandle;
       if (oldHandle == newHandle)
         return;
 
-      if (entity.GetScene()) {
-        context.history.PushExecutedCommand(
-            std::make_unique<PropertyChangeCommand<AssetHandle>>(
-                *entity.GetScene(), entity.GetUUID(), oldHandle, newHandle,
-                [](GameObject &g, const AssetHandle &handle) {
-                  auto *s = g.GetComponent<SpriteRenderer>();
-                  if (s) {
-                    s->SetTextureHandle(handle);
-                    if (static_cast<uint64_t>(handle) != 0) {
-                      auto loadedTex = AssetManager::Get().Load<sf::Texture>(handle);
-                      if (loadedTex) {
-                        s->texture = std::make_shared<const Texture>(*loadedTex);
-                        s->isTextured = true;
-                      }
-                    } else {
-                      s->texture = nullptr;
-                      s->isTextured = false;
-                    }
-                  }
-                },
+      std::string nextRegion = sprite->RegionName;
+      if (static_cast<uint64_t>(newHandle) == 0) {
+        nextRegion.clear();
+      } else if (!nextRegion.empty()) {
+        const auto &newTexMeta = AssetManager::Get().GetTextureMetadata(newHandle);
+        if (!newTexMeta.FindRegion(nextRegion)) {
+          nextRegion.clear();
+        }
+      }
+
+      SpriteTextureAssignment oldState{oldHandle, sprite->RegionName};
+      SpriteTextureAssignment newState{newHandle, nextRegion};
+
+      if (entity.GetScene() && !context.history.IsLocked()) {
+        context.history.ExecuteCommand(
+            std::make_unique<PropertyChangeCommand<SpriteTextureAssignment>>(
+                *entity.GetScene(), entity.GetUUID(), oldState, newState,
+                applyTextureState,
                 (static_cast<uint64_t>(newHandle) != 0) ? "Assign Texture" : "Clear Texture"));
       } else {
-        sprite->SetTextureHandle(newHandle);
-        if (static_cast<uint64_t>(newHandle) != 0) {
-          auto loadedTex = AssetManager::Get().Load<sf::Texture>(newHandle);
-          if (loadedTex) {
-            sprite->texture = std::make_shared<const Texture>(*loadedTex);
-            sprite->isTextured = true;
-          }
-        } else {
-          sprite->texture = nullptr;
-          sprite->isTextured = false;
-        }
+        applyTextureState(entity, newState);
       }
 
       if (!debugPath.empty()) {
         ELYSIUM_INFO("Assigned texture '{0}' to entity '{1}'", debugPath.string(), entity.name);
+      }
+    };
+
+    auto acceptTextureDragDrop = [&]() {
+      if (ImGui::BeginDragDropTarget()) {
+        if (const ImGuiPayload *texPayload =
+                ImGui::AcceptDragDropPayload(AssetPayloads::TEXTURE)) {
+          if (texPayload->Data && texPayload->DataSize == static_cast<int>(sizeof(uint64_t))) {
+            uint64_t droppedHandle = *reinterpret_cast<const uint64_t *>(texPayload->Data);
+            const auto &meta = AssetManager::Get().GetMetadata(droppedHandle);
+            applyTexture(droppedHandle, meta.filePath);
+          }
+        } else if (const ImGuiPayload *payload =
+                       ImGui::AcceptDragDropPayload(AssetPayloads::GENERIC)) {
+          if (payload->Data && payload->DataSize > static_cast<int>(sizeof(uint64_t))) {
+            const wchar_t *path = reinterpret_cast<const wchar_t *>(payload->Data);
+            std::filesystem::path texturePath(path);
+            if (AssetManager::IsTextureFile(texturePath)) {
+              AssetHandle handle = AssetManager::GetOrCreateAssetHandle(texturePath);
+              applyTexture(handle, texturePath);
+            }
+          } else if (payload->Data && payload->DataSize == static_cast<int>(sizeof(uint64_t))) {
+            uint64_t droppedHandle = *reinterpret_cast<const uint64_t *>(payload->Data);
+            const auto &meta = AssetManager::Get().GetMetadata(droppedHandle);
+            applyTexture(droppedHandle, meta.filePath);
+          }
+        }
+        ImGui::EndDragDropTarget();
       }
     };
 
@@ -537,7 +576,7 @@ void EntityInspectorPanel::DrawSpriteRendererComponent(EditorContext &context,
       }
     }
 
-    // Texture slot with Thumbnail Preview and In-Editor Asset Picker
+    // Texture slot with Thumbnail Preview, In-Editor Asset Picker, and Sprite Editor launcher
     ImGui::Spacing();
     ImGui::Text("Texture Slot:");
 
@@ -555,27 +594,55 @@ void EntityInspectorPanel::DrawSpriteRendererComponent(EditorContext &context,
     }
 
     bool openAssetPicker = false;
-    float previewWidth = ImGui::GetContentRegionAvail().x - 60.0f;
-    if (previewWidth < 60.0f) previewWidth = 60.0f;
+    const float spriteEditorBtnWidth = 112.0f;
+    const float clearBtnWidth = 24.0f;
+    const float itemSpacingX = ImGui::GetStyle().ItemSpacing.x;
+    const float thumbButtonWidth = sfmlTexture
+                                       ? (32.0f + ImGui::GetStyle().FramePadding.x * 2.0f + itemSpacingX)
+                                       : 0.0f;
+    float slotWidth = ImGui::GetContentRegionAvail().x - thumbButtonWidth -
+                      clearBtnWidth - spriteEditorBtnWidth - itemSpacingX * 2.0f;
+    if (slotWidth < 60.0f) {
+      slotWidth = 60.0f;
+    }
 
     if (sfmlTexture) {
       ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.16f, 0.20f, 1.0f));
       ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.32f, 0.45f, 1.0f));
       ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.30f, 0.40f, 0.58f, 1.0f));
-      if (ImGui::ImageButton("##TextureThumb", *sfmlTexture, sf::Vector2f(32.0f, 32.0f))) {
+
+      bool clickedThumb = false;
+      if (!sprite->RegionName.empty()) {
+        const auto &texMeta = AssetManager::Get().GetTextureMetadata(sprite->textureHandle);
+        if (const auto *region = texMeta.FindRegion(sprite->RegionName);
+            region && region->Rect.size.x > 0 && region->Rect.size.y > 0) {
+          sf::Sprite previewSprite(*sfmlTexture);
+          previewSprite.setTextureRect(region->Rect);
+          clickedThumb = ImGui::ImageButton("##TextureThumb", previewSprite,
+                                            sf::Vector2f(32.0f, 32.0f));
+        } else {
+          clickedThumb = ImGui::ImageButton("##TextureThumb", *sfmlTexture,
+                                            sf::Vector2f(32.0f, 32.0f));
+        }
+      } else {
+        clickedThumb = ImGui::ImageButton("##TextureThumb", *sfmlTexture,
+                                          sf::Vector2f(32.0f, 32.0f));
+      }
+      if (clickedThumb) {
         openAssetPicker = true;
       }
       ImGui::PopStyleColor(3);
+      acceptTextureDragDrop();
 
       ImGui::SameLine();
-      ImVec2 slotSize(previewWidth - 40.0f, 32.0f);
+      ImVec2 slotSize(slotWidth, 32.0f);
       ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.16f, 0.20f, 1.0f));
       if (ImGui::Button(textureLabel.c_str(), slotSize)) {
         openAssetPicker = true;
       }
       ImGui::PopStyleColor();
     } else {
-      ImVec2 slotSize(previewWidth, 32.0f);
+      ImVec2 slotSize(slotWidth, 32.0f);
       ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.14f, 0.16f, 0.20f, 1.0f));
       ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.24f, 0.32f, 0.45f, 1.0f));
       if (ImGui::Button(textureLabel.c_str(), slotSize)) {
@@ -589,29 +656,7 @@ void EntityInspectorPanel::DrawSpriteRendererComponent(EditorContext &context,
     }
 
     // Drag-and-Drop Target for Texture
-    if (ImGui::BeginDragDropTarget()) {
-      if (const ImGuiPayload *payload = ImGui::AcceptDragDropPayload("CONTENT_BROWSER_ITEM")) {
-        // Can be wide-string path or raw 64-bit uint64_t handle
-        if (payload->DataSize > static_cast<int>(sizeof(uint64_t))) {
-          const wchar_t *path = reinterpret_cast<const wchar_t *>(payload->Data);
-          std::filesystem::path texturePath(path);
-          if (AssetManager::IsTextureFile(texturePath)) {
-            AssetHandle handle = AssetManager::GetOrCreateAssetHandle(texturePath);
-            applyTexture(handle, texturePath);
-          }
-        } else if (payload->DataSize == sizeof(uint64_t)) {
-          uint64_t droppedHandle = *reinterpret_cast<const uint64_t *>(payload->Data);
-          const auto &meta = AssetManager::Get().GetMetadata(droppedHandle);
-          applyTexture(droppedHandle, meta.filePath);
-        }
-      } else if (const ImGuiPayload *texPayload =
-                     ImGui::AcceptDragDropPayload(AssetPayloads::TEXTURE)) {
-        uint64_t droppedHandle = *reinterpret_cast<const uint64_t *>(texPayload->Data);
-        const auto &meta = AssetManager::Get().GetMetadata(droppedHandle);
-        applyTexture(droppedHandle, meta.filePath);
-      }
-      ImGui::EndDragDropTarget();
-    }
+    acceptTextureDragDrop();
 
     // Asset Picker Modal Trigger
     if (openAssetPicker) {
@@ -619,7 +664,8 @@ void EntityInspectorPanel::DrawSpriteRendererComponent(EditorContext &context,
       Scene *scene = entity.GetScene();
       AssetPickerModal::Open(
           "Select Texture", AssetType::Texture, sprite->textureHandle,
-          [entityUUID, scene, &context](AssetHandle handle, const std::filesystem::path &path) {
+          [entityUUID, scene, &context, applyTextureState](AssetHandle handle,
+                                                           const std::filesystem::path &path) {
             if (!scene)
               return;
             GameObject *target = scene->GetEntityByUUID(entityUUID);
@@ -633,26 +679,28 @@ void EntityInspectorPanel::DrawSpriteRendererComponent(EditorContext &context,
             if (oldHandle == handle)
               return;
 
-            context.history.PushExecutedCommand(
-                std::make_unique<PropertyChangeCommand<AssetHandle>>(
-                    *scene, entityUUID, oldHandle, handle,
-                    [](GameObject &g, const AssetHandle &h) {
-                      auto *s = g.GetComponent<SpriteRenderer>();
-                      if (s) {
-                        s->SetTextureHandle(h);
-                        if (static_cast<uint64_t>(h) != 0) {
-                          auto loadedTex = AssetManager::Get().Load<sf::Texture>(h);
-                          if (loadedTex) {
-                            s->texture = std::make_shared<const Texture>(*loadedTex);
-                            s->isTextured = true;
-                          }
-                        } else {
-                          s->texture = nullptr;
-                          s->isTextured = false;
-                        }
-                      }
-                    },
-                    (static_cast<uint64_t>(handle) != 0) ? "Assign Texture" : "Clear Texture"));
+            std::string nextRegion = sp->RegionName;
+            if (static_cast<uint64_t>(handle) == 0) {
+              nextRegion.clear();
+            } else if (!nextRegion.empty()) {
+              const auto &newTexMeta = AssetManager::Get().GetTextureMetadata(handle);
+              if (!newTexMeta.FindRegion(nextRegion)) {
+                nextRegion.clear();
+              }
+            }
+
+            SpriteTextureAssignment oldState{oldHandle, sp->RegionName};
+            SpriteTextureAssignment newState{handle, nextRegion};
+
+            if (!context.history.IsLocked()) {
+              context.history.ExecuteCommand(
+                  std::make_unique<PropertyChangeCommand<SpriteTextureAssignment>>(
+                      *scene, entityUUID, oldState, newState,
+                      applyTextureState,
+                      (static_cast<uint64_t>(handle) != 0) ? "Assign Texture" : "Clear Texture"));
+            } else {
+              applyTextureState(*target, newState);
+            }
 
             if (!path.empty()) {
               ELYSIUM_INFO("Assigned texture '{0}' to entity '{1}'", path.string(), target->name);
@@ -661,12 +709,174 @@ void EntityInspectorPanel::DrawSpriteRendererComponent(EditorContext &context,
     }
 
     ImGui::SameLine();
-    if (ImGui::Button("X##ClearTex", ImVec2(24.0f, 32.0f)) || ImGui::Button("Clear##Tex")) {
+    if (ImGui::Button("X##ClearTex", ImVec2(clearBtnWidth, 32.0f))) {
       applyTexture(0);
     }
-
     if (ImGui::IsItemHovered()) {
       ImGui::SetTooltip("Clear assigned texture");
+    }
+
+    ImGui::SameLine();
+    const bool hasAssignedTexture = (sprite->textureHandle != 0);
+    if (!hasAssignedTexture) {
+      ImGui::BeginDisabled();
+    }
+    if (ImGui::Button("Sprite Editor...", ImVec2(spriteEditorBtnWidth, 32.0f))) {
+      context.spriteEditorTargetHandle = static_cast<uint64_t>(sprite->textureHandle);
+      context.openSpriteEditorRequested = true;
+      if (context.onOpenSpriteEditor) {
+        context.onOpenSpriteEditor(context.spriteEditorTargetHandle);
+      }
+      ELYSIUM_INFO("EntityInspector: Opening Sprite Editor for texture handle {}",
+                   context.spriteEditorTargetHandle);
+    }
+    if (!hasAssignedTexture) {
+      ImGui::EndDisabled();
+    }
+    if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip(hasAssignedTexture
+                            ? "Launch Sprite Editor for this texture"
+                            : "Assign a texture to open the Sprite Editor");
+    }
+
+    // Sub-Region Selector & Texture Filtering Metadata
+    if (hasAssignedTexture) {
+      TextureMetadata &texMeta = AssetManager::Get().GetTextureMetadata(sprite->textureHandle);
+
+      if (texMeta.HasRegions()) {
+        std::string previewLabel = "Full Texture";
+        if (!sprite->RegionName.empty()) {
+          if (texMeta.FindRegion(sprite->RegionName)) {
+            previewLabel = sprite->RegionName;
+          } else {
+            previewLabel = sprite->RegionName + " (Missing)";
+          }
+        }
+
+        auto computeAspectThumbSize = [](int w, int h, float maxBox) -> sf::Vector2f {
+          if (w <= 0 || h <= 0) {
+            return {maxBox, maxBox};
+          }
+          float fw = static_cast<float>(w);
+          float fh = static_cast<float>(h);
+          float scale = maxBox / std::max(fw, fh);
+          return {std::max(1.0f, fw * scale), std::max(1.0f, fh * scale)};
+        };
+
+        auto applyRegionSelection = [&](const std::string &newRegionName) {
+          std::string oldRegionName = sprite->RegionName;
+          if (oldRegionName == newRegionName)
+            return;
+
+          if (entity.GetScene() && !context.history.IsLocked()) {
+            context.history.ExecuteCommand(
+                std::make_unique<PropertyChangeCommand<std::string>>(
+                    *entity.GetScene(), entity.GetUUID(), oldRegionName, newRegionName,
+                    [](GameObject &g, const std::string &val) {
+                      if (auto *s = g.GetComponent<SpriteRenderer>()) {
+                        s->RegionName = val;
+                      }
+                    },
+                    newRegionName.empty() ? "Select Full Texture" : "Select Sprite Region"));
+          } else {
+            sprite->RegionName = newRegionName;
+          }
+        };
+
+        ImGui::Spacing();
+        if (ImGui::BeginCombo("Sprite Region", previewLabel.c_str())) {
+          constexpr float kThumbBox = 18.0f;
+
+          // Entry 0: Full Texture
+          {
+            const bool isSelected = sprite->RegionName.empty();
+            if (sfmlTexture) {
+              sf::Vector2u texSz = sfmlTexture->getSize();
+              sf::Vector2f thumbSz = computeAspectThumbSize(
+                  static_cast<int>(texSz.x), static_cast<int>(texSz.y), kThumbBox);
+              ImGui::Image(*sfmlTexture, thumbSz);
+              ImGui::SameLine(0.0f, 6.0f + (kThumbBox - thumbSz.x));
+            }
+            if (ImGui::Selectable("Full Texture", isSelected, 0, ImVec2(0.0f, kThumbBox))) {
+              applyRegionSelection("");
+            }
+            if (isSelected) {
+              ImGui::SetItemDefaultFocus();
+            }
+          }
+
+          ImGui::Separator();
+
+          // Named SpriteRegion entries with cropped UV thumbnails
+          for (const auto &region : texMeta.Regions) {
+            ImGui::PushID(region.Name.c_str());
+            const bool isSelected = (sprite->RegionName == region.Name);
+
+            if (sfmlTexture && region.Rect.size.x > 0 && region.Rect.size.y > 0) {
+              sf::Sprite regionThumb(*sfmlTexture);
+              regionThumb.setTextureRect(region.Rect);
+              sf::Vector2f thumbSz = computeAspectThumbSize(
+                  region.Rect.size.x, region.Rect.size.y, kThumbBox);
+              ImGui::Image(regionThumb, thumbSz);
+              ImGui::SameLine(0.0f, 6.0f + (kThumbBox - thumbSz.x));
+            }
+
+            if (ImGui::Selectable(region.Name.c_str(), isSelected, 0, ImVec2(0.0f, kThumbBox))) {
+              applyRegionSelection(region.Name);
+            }
+            if (ImGui::IsItemHovered()) {
+              ImGui::SetTooltip("Rect: (%d, %d, %d x %d)\nPivot: (%.2f, %.2f)\nBorder: (%d, %d, %d, %d)",
+                                region.Rect.position.x, region.Rect.position.y,
+                                region.Rect.size.x, region.Rect.size.y,
+                                static_cast<double>(region.Pivot.x),
+                                static_cast<double>(region.Pivot.y),
+                                region.Border.x, region.Border.y,
+                                region.Border.z, region.Border.w);
+            }
+            if (isSelected) {
+              ImGui::SetItemDefaultFocus();
+            }
+            ImGui::PopID();
+          }
+
+          ImGui::EndCombo();
+        }
+
+        bool useRegionPivot = sprite->UseRegionPivot;
+        if (ImGui::Checkbox("Use Region Pivot", &useRegionPivot)) {
+          bool oldVal = sprite->UseRegionPivot;
+          if (entity.GetScene() && !context.history.IsLocked()) {
+            context.history.ExecuteCommand(
+                std::make_unique<PropertyChangeCommand<bool>>(
+                    *entity.GetScene(), entity.GetUUID(), oldVal, useRegionPivot,
+                    [](GameObject &g, const bool &val) {
+                      if (auto *s = g.GetComponent<SpriteRenderer>()) {
+                        s->UseRegionPivot = val;
+                      }
+                    },
+                    "Toggle Use Region Pivot"));
+          } else {
+            sprite->UseRegionPivot = useRegionPivot;
+          }
+        }
+        if (useRegionPivot && !sprite->RegionName.empty()) {
+          if (const auto *activeReg = texMeta.FindRegion(sprite->RegionName)) {
+            ImGui::SameLine();
+            ImGui::TextDisabled("(%.2f, %.2f)",
+                                static_cast<double>(activeReg->Pivot.x),
+                                static_cast<double>(activeReg->Pivot.y));
+          }
+        }
+      }
+
+      bool filterSmooth = texMeta.FilterSmooth;
+      if (ImGui::Checkbox("Smooth Filtering", &filterSmooth)) {
+        texMeta.FilterSmooth = filterSmooth;
+        AssetManager::Get().SaveTextureMetadata(sprite->textureHandle);
+      }
+      if (ImGui::IsItemHovered()) {
+        ImGui::SetTooltip("Bilinear texture filtering (unchecked = pixel-art crisp). Saved to .elymeta.");
+      }
     }
   }
 }
@@ -684,8 +894,8 @@ void EntityInspectorPanel::DrawAudioSourceComponent(EditorContext &context,
       if (oldPath == newPath)
         return;
 
-      if (entity.GetScene()) {
-        context.history.PushExecutedCommand(
+      if (entity.GetScene() && !context.history.IsLocked()) {
+        context.history.ExecuteCommand(
             std::make_unique<PropertyChangeCommand<std::string>>(
                 *entity.GetScene(), entity.GetUUID(), oldPath, newPath,
                 [](GameObject &g, const std::string &path) {
@@ -784,16 +994,20 @@ void EntityInspectorPanel::DrawAudioSourceComponent(EditorContext &context,
             if (oldPath == newPath)
               return;
 
-            context.history.PushExecutedCommand(
-                std::make_unique<PropertyChangeCommand<std::string>>(
-                    *scene, entityUUID, oldPath, newPath,
-                    [](GameObject &g, const std::string &p) {
-                      auto *ac = g.GetComponent<AudioSourceComponent>();
-                      if (ac) {
-                        ac->filepath = p;
-                      }
-                    },
-                    !newPath.empty() ? "Assign Audio Clip" : "Clear Audio Clip"));
+            if (!context.history.IsLocked()) {
+              context.history.ExecuteCommand(
+                  std::make_unique<PropertyChangeCommand<std::string>>(
+                      *scene, entityUUID, oldPath, newPath,
+                      [](GameObject &g, const std::string &p) {
+                        auto *ac = g.GetComponent<AudioSourceComponent>();
+                        if (ac) {
+                          ac->filepath = p;
+                        }
+                      },
+                      !newPath.empty() ? "Assign Audio Clip" : "Clear Audio Clip"));
+            } else {
+              a->filepath = newPath;
+            }
 
             ELYSIUM_INFO("EntityInspector: Assigned audio file '{}' to entity '{}'",
                          newPath, target->name);

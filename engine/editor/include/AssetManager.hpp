@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Core.hpp"
+#include "TextureMetadata.hpp"
 #include "UUID.hpp"
 #include <filesystem>
 #include <memory>
@@ -145,6 +146,13 @@ public:
   const AssetMetadata &GetMetadata(AssetHandle handle) const;
   AssetMetadata &GetMetadata(AssetHandle handle);
 
+  // Texture Metadata (.elymeta sidecar) Queries & Persistence
+  TextureMetadata &GetTextureMetadata(AssetHandle handle);
+  const TextureMetadata &GetTextureMetadata(AssetHandle handle) const;
+  bool SaveTextureMetadata(AssetHandle handle);
+  bool SaveTextureMetadata(AssetHandle handle, const TextureMetadata &metadata);
+  void ApplyTextureMetadata(AssetHandle handle);
+
   const std::unordered_map<AssetHandle, AssetMetadata> &GetRegistry() const {
     return m_Registry;
   }
@@ -176,6 +184,8 @@ private:
   AssetManager &operator=(const AssetManager &) = delete;
 
   std::filesystem::path NormalizePath(const std::filesystem::path &path) const;
+  std::filesystem::path ResolveFullPathUnlocked(const std::filesystem::path &assetPath) const;
+  TextureMetadata &GetOrLoadTextureMetadataUnlocked(AssetHandle handle) const;
 
 private:
   mutable std::mutex m_RegistryMutex;
@@ -184,6 +194,7 @@ private:
   std::filesystem::path m_AssetDirectory = "assets";
   std::unordered_map<AssetHandle, AssetMetadata> m_Registry;
   std::unordered_map<std::string, AssetHandle> m_PathToHandle;
+  mutable std::unordered_map<AssetHandle, TextureMetadata> m_TextureMetadata;
 
   // Loaded asset memory caches
   std::unordered_map<AssetHandle, std::shared_ptr<sf::Texture>> m_TextureCache;
@@ -192,6 +203,7 @@ private:
   std::unordered_map<AssetHandle, std::shared_ptr<Scene>> m_SceneCache;
 
   static AssetMetadata s_NullMetadata;
+  static TextureMetadata s_NullTextureMetadata;
 };
 
 // Aliases for Engine Idioms

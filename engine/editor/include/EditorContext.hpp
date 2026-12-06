@@ -5,6 +5,7 @@
 #include "GameObject.hpp"
 #include <SFML/System/Vector2.hpp>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -150,6 +151,11 @@ struct EditorContext {
   bool isViewportHovered = false;
   bool isViewportFocused = false;
   unsigned int viewportDockId = 0; // ImGuiID of its dock node; 0 if floating
+
+  // Sprite Editor launch hook (consumed by upcoming SpriteEditorPanel)
+  uint64_t spriteEditorTargetHandle = 0;
+  bool openSpriteEditorRequested = false;
+  std::function<void(uint64_t)> onOpenSpriteEditor;
 };
 
 } // namespace Elysium

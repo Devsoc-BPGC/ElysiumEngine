@@ -463,7 +463,11 @@ void ContentBrowserPanel::RenderDirectoryGrid() {
     std::vector<std::filesystem::directory_entry> files;
 
     for (const auto &entry : std::filesystem::directory_iterator(m_CurrentDirectory, ec)) {
-      if (entry.path().filename() == "assets.meta" || entry.path().extension() == ".meta") {
+      std::string ext = entry.path().extension().string();
+      std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+      });
+      if (entry.path().filename() == "assets.meta" || ext == ".meta" || ext == ".elymeta") {
         continue;
       }
 
