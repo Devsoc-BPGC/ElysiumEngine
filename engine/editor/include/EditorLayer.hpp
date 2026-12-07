@@ -21,6 +21,7 @@ namespace Elysium {
 class ContentBrowserPanel;
 class GamePreviewPanel;
 class SceneViewportPanel;
+class SpriteEditorPanel;
 class ToolbarPanel;
 class Window;
 
@@ -111,6 +112,7 @@ public:
   SceneViewportPanel *m_sceneViewport = nullptr;
   GamePreviewPanel *m_gamePreview = nullptr;
   ContentBrowserPanel *m_contentBrowser = nullptr;
+  SpriteEditorPanel *m_spriteEditor = nullptr;
   bool m_gamePreviewWasOpen = false; // The Toolbar opens along with it
   Scene *m_activeSceneBeforePlay = nullptr; // Restored when Play stops
   SimpleRenderer m_renderer{50.0f};
