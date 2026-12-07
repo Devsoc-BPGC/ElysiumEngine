@@ -30,8 +30,9 @@ private:
   void RenderToolbar();
   void RenderFolderTree();
   void RenderFolderTreeNode(const std::filesystem::path &dirPath);
-  void RenderDirectoryGrid();
-  void RenderThumbnailItem(const std::filesystem::path &itemPath,
+  void RenderDirectoryGrid(EditorContext &context);
+  void RenderThumbnailItem(EditorContext &context,
+                           const std::filesystem::path &itemPath,
                            bool isDirectory,
                            float thumbnailSize,
                            float padding);

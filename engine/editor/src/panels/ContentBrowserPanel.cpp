@@ -255,7 +255,6 @@ void ContentBrowserPanel::NavigateUp() {
 
 void ContentBrowserPanel::OnImGuiRender(EditorContext &context, Scene &scene,
                                         SimpleRenderer &renderer) {
-  (void)context;
   (void)scene;
   (void)renderer;
 
@@ -327,7 +326,7 @@ void ContentBrowserPanel::OnImGuiRender(EditorContext &context, Scene &scene,
 
     // Right: Grid contents panel
     ImGui::BeginChild("ContentGridChild", ImVec2(0.0f, available.y), true);
-    RenderDirectoryGrid();
+    RenderDirectoryGrid(context);
     ImGui::EndChild();
   }
   ImGui::End();
@@ -440,7 +439,7 @@ void ContentBrowserPanel::RenderFolderTreeNode(const std::filesystem::path &dirP
   }
 }
 
-void ContentBrowserPanel::RenderDirectoryGrid() {
+void ContentBrowserPanel::RenderDirectoryGrid(EditorContext &context) {
   std::error_code ec;
   if (!std::filesystem::exists(m_CurrentDirectory, ec)) {
     ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f), "Directory does not exist.");
@@ -497,21 +496,22 @@ void ContentBrowserPanel::RenderDirectoryGrid() {
 
     for (const auto &entry : dirs) {
       ImGui::TableNextColumn();
-      RenderThumbnailItem(entry.path(), true, m_ThumbnailSize, m_Padding);
+      RenderThumbnailItem(context, entry.path(), true, m_ThumbnailSize, m_Padding);
     }
     for (const auto &entry : files) {
       ImGui::TableNextColumn();
-      RenderThumbnailItem(entry.path(), false, m_ThumbnailSize, m_Padding);
+      RenderThumbnailItem(context, entry.path(), false, m_ThumbnailSize, m_Padding);
     }
 
     ImGui::EndTable();
   }
 }
 
-void ContentBrowserPanel::RenderThumbnailItem(const std::filesystem::path &itemPath,
-                                             bool isDirectory,
-                                             float thumbnailSize,
-                                             float padding) {
+void ContentBrowserPanel::RenderThumbnailItem(EditorContext &context,
+                                              const std::filesystem::path &itemPath,
+                                              bool isDirectory,
+                                              float thumbnailSize,
+                                              float padding) {
   (void)padding;
   std::string filename = itemPath.filename().string();
   const sf::Texture *icon = GetIconForPath(itemPath, isDirectory);
@@ -557,6 +557,17 @@ void ContentBrowserPanel::RenderThumbnailItem(const std::filesystem::path &itemP
     ImGui::EndDragDropSource();
   }
 
+  auto openTextureInSpriteEditor = [&](const std::filesystem::path &texPath) {
+    AssetHandle handle = AssetManager::Get().RegisterAsset(texPath, AssetType::Texture);
+    if (static_cast<uint64_t>(handle) != 0) {
+      context.spriteEditorTargetHandle = static_cast<uint64_t>(handle);
+      context.openSpriteEditorRequested = true;
+      if (context.onOpenSpriteEditor) {
+        context.onOpenSpriteEditor(context.spriteEditorTargetHandle);
+      }
+    }
+  };
+
   // Navigation or Activation on Double Click
   if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
     if (isDirectory) {
@@ -566,6 +577,19 @@ void ContentBrowserPanel::RenderThumbnailItem(const std::filesystem::path &itemP
       AssetHandle handle = AssetManager::Get().RegisterAsset(itemPath, type);
       ELYSIUM_INFO("ContentBrowser: Activated item '{}' (Handle: {})",
                    filename, static_cast<uint64_t>(handle));
+      if (type == AssetType::Texture) {
+        openTextureInSpriteEditor(itemPath);
+      }
+    }
+  }
+
+  // Context menu for texture assets
+  if (!isDirectory && GetAssetTypeFromPath(itemPath) == AssetType::Texture) {
+    if (ImGui::BeginPopupContextItem()) {
+      if (ImGui::MenuItem("Open in Sprite Editor")) {
+        openTextureInSpriteEditor(itemPath);
+      }
+      ImGui::EndPopup();
     }
   }
 

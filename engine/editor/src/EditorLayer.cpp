@@ -17,6 +17,7 @@
 #include "panels/SceneViewportPanel.hpp"
 #include "panels/StatsPanel.hpp"
 #include "panels/ToolbarPanel.hpp"
+#include "SpriteEditorPanel.hpp"
 #include <imgui-SFML.h>
 #if defined(__GNUC__) || defined(__clang__)
 #pragma GCC diagnostic push
@@ -174,6 +175,7 @@ void EditorLayer::Init(sf::RenderWindow &window) {
   m_contentBrowser = &AddPanel<ContentBrowserPanel>();
   auto &console = AddPanel<ConsolePanel>();
   auto &stats = AddPanel<StatsPanel>();
+  m_spriteEditor = &AddPanel<SpriteEditorPanel>();
 
   // Configure panel visibility flags:
   // Open by default: Toolbar, Viewport, Game Preview, Hierarchy, Content
@@ -186,8 +188,16 @@ void EditorLayer::Init(sf::RenderWindow &window) {
   console.isOpen = true;
   inspector.isOpen = true;
 
-  // Closed / Hidden by default: Stats & Profiler
+  // Closed / Hidden by default: Stats & Profiler, Sprite Editor
   stats.isOpen = false;
+  m_spriteEditor->isOpen = false;
+
+  m_context.onOpenSpriteEditor = [this](uint64_t rawHandle) {
+    m_context.openSpriteEditorRequested = false;
+    if (m_spriteEditor && rawHandle != 0) {
+      m_spriteEditor->Open(AssetHandle(rawHandle));
+    }
+  };
 
   // If active project has no existing imgui.ini or no project active, schedule programmatic default layout
   if (auto project = Project::GetActive()) {
@@ -287,6 +297,13 @@ void EditorLayer::OnImGuiRender() {
     m_toolbar->isOpen = true;
   m_gamePreviewWasOpen = gamePreviewOpen;
 
+  if (m_context.openSpriteEditorRequested) {
+    m_context.openSpriteEditorRequested = false;
+    if (m_spriteEditor && m_context.spriteEditorTargetHandle != 0) {
+      m_spriteEditor->Open(AssetHandle(m_context.spriteEditorTargetHandle));
+    }
+  }
+
   for (auto &panel : m_panels) {
     if (panel->isOpen) {
       panel->OnImGuiRender(m_context, m_scene, m_renderer);
@@ -315,6 +332,8 @@ void EditorLayer::OnEvent(Event &event) {
 bool EditorLayer::OnKeyPressed(KeyPressedEvent &e) {
   ImGuiIO &io = ImGui::GetIO();
   if (io.WantTextInput)
+    return false;
+  if (m_spriteEditor && m_spriteEditor->isOpen && m_spriteEditor->IsFocused())
     return false;
 
   bool isCtrl = sf::Keyboard::isKeyPressed(sf::Keyboard::Key::LControl) ||
@@ -646,6 +665,9 @@ void EditorLayer::SwitchToProjectHub() {
   if (m_contentBrowser) {
     m_contentBrowser->SetRootDirectory({});
   }
+  if (m_spriteEditor) {
+    m_spriteEditor->ClearTarget();
+  }
   AssetManager::Get().Shutdown();
   Project::SetActive(nullptr);
 
@@ -674,6 +696,9 @@ void EditorLayer::OnProjectLoaded() {
   std::filesystem::path assetsDir = project->GetAssetDirectory();
 
   // 1. Reload Asset Manager with project asset directory
+  if (m_spriteEditor) {
+    m_spriteEditor->ClearTarget();
+  }
   AssetManager::Get().ReloadProjectAssets(assetsDir);
   m_context.history.Clear();
 
@@ -1170,6 +1195,7 @@ void EditorLayer::Shutdown() {
   m_sceneViewport = nullptr;
   m_gamePreview = nullptr;
   m_contentBrowser = nullptr;
+  m_spriteEditor = nullptr;
   m_projectHubPanel.reset();
   if (m_runtimeScene) {
     SetActiveScene(m_activeSceneBeforePlay);
