@@ -117,6 +117,7 @@ void GamePreviewPanel::OnImGuiRender(EditorContext &context, Scene &scene,
       renderer.drawPhysicsColliders = context.gamePreviewDebugVisuals;
       renderer.drawAABBs = context.gamePreviewDebugVisuals;
       renderer.drawBoundaryBox = context.gamePreviewDebugVisuals;
+      renderer.drawSelectionHighlight = false;
       renderer.pixelsPerMeter = ptm;
 
       renderer.Render(m_previewTexture, shown, view);
