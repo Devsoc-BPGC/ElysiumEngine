@@ -16,6 +16,7 @@ public:
   bool drawAABBs = false;
   bool drawCameraFrustum = true;
   bool drawBoundaryBox = false;
+  bool drawSelectionHighlight = true;
   sf::Color clearColor = sf::Color(56, 56, 56, 255);
   uint32_t drawCalls = 0;
   uint32_t primitivesCount = 0;
