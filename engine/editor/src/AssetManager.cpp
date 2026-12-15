@@ -1,6 +1,7 @@
 #include "elypch.hpp"
 #include "AssetManager.hpp"
 #include "Scene.hpp"
+#include "SceneSerializer.hpp"
 
 namespace Elysium {
 
@@ -608,7 +609,12 @@ std::shared_ptr<Scene> AssetManager::Load<Scene>(AssetHandle handle) {
   }
 
   auto scene = std::make_shared<Scene>();
-  // Placeholder scene loading logic or custom serializer
+  SceneSerializer serializer(*scene);
+  if (!serializer.Deserialize(fullPath)) {
+    ELYSIUM_CORE_ERROR("AssetManager: Failed to deserialize Scene from '{}'",
+                       fullPath.string());
+    return nullptr;
+  }
   {
     std::lock_guard<std::mutex> lock(m_CacheMutex);
     m_SceneCache[handle] = scene;

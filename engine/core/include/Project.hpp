@@ -5,6 +5,8 @@
 #include <memory>
 #include <string>
 
+class Scene;
+
 namespace Elysium {
 
 /**
@@ -24,7 +26,7 @@ struct ProjectConfig {
  * Manages project configuration, filesystem paths, active project lifetime,
  * and ties directly into the Asset Manager and Editor UI systems.
  */
-class ELYSIUM_API Project {
+class ELYSIUM_API Project : public std::enable_shared_from_this<Project> {
 public:
   Project() = default;
   explicit Project(ProjectConfig config) : m_Config(std::move(config)) {}
@@ -47,6 +49,11 @@ public:
   [[nodiscard]] std::filesystem::path GetAssetFileSystemPath(const std::filesystem::path &relative) const {
     return GetAssetDirectory() / relative;
   }
+
+  [[nodiscard]] std::filesystem::path GetStartSceneFileSystemPath() const;
+  bool SetStartScene(const std::filesystem::path &scenePath, bool saveProject = true);
+  bool LoadStartScene(Scene &outScene) const;
+  bool Save();
 
   // Static Active Project Management
   static std::shared_ptr<Project> GetActive();

@@ -98,6 +98,7 @@ bool Scene::DestroyEntityByUUID(Elysium::UUID uuid) {
 
 std::unique_ptr<Scene> Scene::Clone() const {
   auto copy = std::make_unique<Scene>();
+  copy->name = name;
   copy->textures = textures; // read-only, so both scenes can share them
   copy->physicsWorld = physicsWorld; // gravity, boundary, etc.
   copy->physicsWorld.rigidBodies.clear();

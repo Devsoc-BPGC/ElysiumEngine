@@ -45,6 +45,7 @@ target_link_libraries(ElysiumEngine PUBLIC
     SFML::System
     spdlog::spdlog
     ImGui-SFML::ImGui-SFML
+    yaml-cpp::yaml-cpp
 )
 
 configure_elysium_target(ElysiumEngine)

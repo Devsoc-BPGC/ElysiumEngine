@@ -5,6 +5,7 @@
 #include "GameObject.hpp"
 #include <SFML/System/Vector2.hpp>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -156,6 +157,11 @@ struct EditorContext {
   uint64_t spriteEditorTargetHandle = 0;
   bool openSpriteEditorRequested = false;
   std::function<void(uint64_t)> onOpenSpriteEditor;
+
+  // Scene open hook (consumed by EditorLayer from Content Browser)
+  std::filesystem::path pendingOpenScenePath;
+  bool openSceneRequested = false;
+  std::function<void(const std::filesystem::path &)> onOpenScene;
 };
 
 } // namespace Elysium

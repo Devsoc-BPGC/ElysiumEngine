@@ -182,6 +182,7 @@ if(BUILD_TESTING OR BUILD_BENCHMARKS)
         elysium_add_test(RecentProjectsTest        test/RecentProjectsTest.cpp)
         elysium_add_test(TextureMetadataTest       test/TextureMetadataTest.cpp)
         elysium_add_test(SpriteEditorTest          test/SpriteEditorTest.cpp)
+        elysium_add_test(SceneSerializerTest       test/SceneSerializerTest.cpp)
     endif()
 
     add_executable(PhysicsBenchmark test/PhysicsBenchmark.cpp)
