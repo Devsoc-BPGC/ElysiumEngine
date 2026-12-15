@@ -7,6 +7,7 @@ if(ELYSIUM_LIBDIR AND EXISTS "${ELYSIUM_LIBDIR}")
     list(PREPEND CMAKE_PREFIX_PATH
         "${ELYSIUM_LIBDIR}/sfml"
         "${ELYSIUM_LIBDIR}/spdlog"
+        "${ELYSIUM_LIBDIR}/yaml-cpp"
         "${ELYSIUM_LIBDIR}"
     )
 elseif(ELYSIUM_LIBDIR)
@@ -60,4 +61,51 @@ if(NOT spdlog_FOUND)
     FetchContent_MakeAvailable(spdlog)
 else()
     message(STATUS "Found spdlog ${spdlog_VERSION} via find_package")
+endif()
+
+# --- 3. Resolve yaml-cpp ---
+find_package(yaml-cpp QUIET)
+
+if(NOT yaml-cpp_FOUND)
+    message(STATUS "yaml-cpp not found via find_package; falling back to FetchContent (0.8.0)")
+    include(FetchContent)
+
+    set(YAML_CPP_BUILD_TOOLS   OFF CACHE BOOL "" FORCE)
+    set(YAML_CPP_BUILD_TESTS   OFF CACHE BOOL "" FORCE)
+    set(YAML_CPP_BUILD_CONTRIB OFF CACHE BOOL "" FORCE)
+    set(YAML_CPP_INSTALL       OFF CACHE BOOL "" FORCE)
+    set(YAML_CPP_FORMAT_SOURCE OFF CACHE BOOL "" FORCE)
+    set(YAML_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
+    set(_elysium_had_policy_min FALSE)
+    if(DEFINED CMAKE_POLICY_VERSION_MINIMUM)
+        set(_elysium_had_policy_min TRUE)
+        set(_elysium_prev_policy_min "${CMAKE_POLICY_VERSION_MINIMUM}")
+    endif()
+    set(CMAKE_POLICY_VERSION_MINIMUM "3.5")
+
+    FetchContent_Declare(
+        yaml-cpp
+        GIT_REPOSITORY https://github.com/jbeder/yaml-cpp.git
+        GIT_TAG        0.8.0
+        GIT_SHALLOW    TRUE
+    )
+    FetchContent_MakeAvailable(yaml-cpp)
+
+    if(_elysium_had_policy_min)
+        set(CMAKE_POLICY_VERSION_MINIMUM "${_elysium_prev_policy_min}")
+    else()
+        unset(CMAKE_POLICY_VERSION_MINIMUM)
+    endif()
+
+    if(TARGET yaml-cpp AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
+        # yaml-cpp 0.8.0 omits <cstdint> in emitterutils.cpp on newer libstdc++/GCC
+        target_compile_options(yaml-cpp PRIVATE -include cstdint)
+    endif()
+else()
+    message(STATUS "Found yaml-cpp ${yaml-cpp_VERSION} via find_package")
+endif()
+
+if(TARGET yaml-cpp AND NOT TARGET yaml-cpp::yaml-cpp)
+    add_library(yaml-cpp::yaml-cpp ALIAS yaml-cpp)
 endif()

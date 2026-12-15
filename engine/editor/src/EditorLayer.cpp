@@ -33,6 +33,7 @@
 #include "Command.hpp"
 #include "EditorHotkeys.hpp"
 #include "ProjectSerializer.hpp"
+#include "SceneSerializer.hpp"
 #include "SpriteRenderer.hpp"
 
 namespace Elysium {
@@ -199,6 +200,11 @@ void EditorLayer::Init(sf::RenderWindow &window) {
     }
   };
 
+  m_context.onOpenScene = [this](const std::filesystem::path &scenePath) {
+    m_context.pendingOpenScenePath = scenePath;
+    m_context.openSceneRequested = true;
+  };
+
   // If active project has no existing imgui.ini or no project active, schedule programmatic default layout
   if (auto project = Project::GetActive()) {
     std::filesystem::path iniFile = project->GetProjectDirectory() / "imgui.ini";
@@ -221,32 +227,20 @@ void EditorLayer::OnUpdate(Timestep ts) {
     return;
   }
 
-  // Leaving Edit mode simulates a copy of the scene, so the edit scene (and
-  // the scene viewport showing it) stays unchanged; returning to Edit mode
-  // discards the copy
-  if (m_context.playState != ScenePlayState::Edit && !m_runtimeScene) {
-    m_runtimeScene = m_scene.Clone();
-    m_context.history.SetLocked(true);
-    // Scripts reach the scene through the scripting world's active scene, so
-    // point them at the copy for the length of the play session
-    m_activeSceneBeforePlay = GetActiveScene();
-    SetActiveScene(m_runtimeScene.get());
-    if (m_gamePreview) {
-      m_gamePreview->isOpen = true;
-      m_gamePreview->RequestFocus();
-    }
-  } else if (m_context.playState == ScenePlayState::Edit && m_runtimeScene) {
-    SetActiveScene(m_activeSceneBeforePlay);
-    m_runtimeScene.reset();
-    m_context.history.SetLocked(false);
+  // Entering Play/Step snapshots the Edit scene to YAML; returning to Edit
+  // deserializes the snapshot back into m_scene and re-resolves selection.
+  if (m_context.playState != ScenePlayState::Edit && !m_InPlaySession) {
+    OnScenePlay();
+  } else if (m_context.playState == ScenePlayState::Edit && m_InPlaySession) {
+    OnSceneStop();
   }
-  m_context.runtimeScene = m_runtimeScene.get();
+  m_context.runtimeScene = nullptr;
 
   sf::Clock updateTimer;
   if (m_context.playState == ScenePlayState::Play) {
-    m_runtimeScene->Update(ts.GetSeconds());
+    m_scene.Update(ts.GetSeconds());
   } else if (m_context.playState == ScenePlayState::Step) {
-    m_runtimeScene->Update(1.0f / 60.0f);
+    m_scene.Update(1.0f / 60.0f);
     m_context.playState = ScenePlayState::Pause;
   }
 
@@ -254,8 +248,7 @@ void EditorLayer::OnUpdate(Timestep ts) {
   m_context.stats.updateTimeMs = updateMs;
   m_context.stats.physicsTimeMs = updateMs * 0.75f;
 
-  const Scene &simulated = m_runtimeScene ? *m_runtimeScene : m_scene;
-  m_context.stats.entityCount = static_cast<uint32_t>(simulated.objects.size());
+  m_context.stats.entityCount = static_cast<uint32_t>(m_scene.objects.size());
   m_context.stats.frameTimeMs = ts.GetMilliseconds();
   m_context.stats.fps =
       (ts.GetSeconds() > 0.0001f) ? (1.0f / ts.GetSeconds()) : 60.0f;
@@ -310,6 +303,15 @@ void EditorLayer::OnImGuiRender() {
     }
   }
 
+  if (m_context.openSceneRequested) {
+    m_context.openSceneRequested = false;
+    std::filesystem::path sceneToOpen = std::move(m_context.pendingOpenScenePath);
+    m_context.pendingOpenScenePath.clear();
+    if (!sceneToOpen.empty()) {
+      OpenScene(sceneToOpen);
+    }
+  }
+
   RenderProjectModals();
   AssetPickerModal::Draw();
 
@@ -344,10 +346,28 @@ bool EditorLayer::OnKeyPressed(KeyPressedEvent &e) {
   // New Scene: Ctrl+N
   if (m_context.playState == ScenePlayState::Edit && isCtrl && !isShift &&
       e.GetKeyCode() == sf::Keyboard::Key::N) {
-    m_scene.Clear();
-    m_context.selectedEntity = nullptr;
-    m_context.history.Clear();
-    ELYSIUM_INFO("New Scene created");
+    NewScene();
+    return true;
+  }
+
+  // Open Scene: Ctrl+O
+  if (m_context.playState == ScenePlayState::Edit && isCtrl && !isShift &&
+      e.GetKeyCode() == sf::Keyboard::Key::O) {
+    OpenSceneDialog();
+    return true;
+  }
+
+  // Save Scene: Ctrl+S
+  if (m_context.playState == ScenePlayState::Edit && isCtrl && !isShift &&
+      e.GetKeyCode() == sf::Keyboard::Key::S) {
+    SaveScene();
+    return true;
+  }
+
+  // Save Scene As: Ctrl+Shift+S
+  if (m_context.playState == ScenePlayState::Edit && isCtrl && isShift &&
+      e.GetKeyCode() == sf::Keyboard::Key::S) {
+    SaveSceneAs();
     return true;
   }
 
@@ -444,11 +464,186 @@ bool EditorLayer::OnKeyPressed(KeyPressedEvent &e) {
   return false;
 }
 
-void EditorLayer::ResetWorkspaceScene() {
-  if (m_runtimeScene) {
-    SetActiveScene(m_activeSceneBeforePlay ? m_activeSceneBeforePlay : &m_scene);
-    m_runtimeScene.reset();
+std::filesystem::path EditorLayer::GetDefaultScenesDirectory() const {
+  if (auto project = Project::GetActive()) {
+    std::error_code ec;
+    const std::filesystem::path scenesDir =
+        project->GetAssetDirectory() / "Scenes";
+    if (std::filesystem::exists(scenesDir, ec)) {
+      return scenesDir;
+    }
+    const std::filesystem::path assetsDir = project->GetAssetDirectory();
+    if (std::filesystem::exists(assetsDir, ec)) {
+      return assetsDir;
+    }
+    return project->GetProjectDirectory();
   }
+  return std::filesystem::current_path();
+}
+
+void EditorLayer::NewScene() {
+  if (m_InPlaySession) {
+    m_context.playState = ScenePlayState::Edit;
+    OnSceneStop();
+  }
+
+  m_scene.Clear();
+  m_scene.name = "Untitled";
+  m_scene.physicsWorld.gravity = Vec3(0.0f, 9.81f, 0.0f);
+  m_scene.physicsWorld.boundaryCenter = Vec3(8.0f, 6.0f, 0.0f);
+  m_scene.physicsWorld.boundaryHalfExtents = Vec3(5.0f, 5.0f, 0.0f);
+  m_scene.physicsWorld.boundaryRotation = 0.0f;
+
+  m_CurrentScenePath.clear();
+  m_EditorSceneSnapshot.clear();
+  m_context.selectedEntity = nullptr;
+  m_context.history.Clear();
+  SetActiveScene(&m_scene);
+  ELYSIUM_INFO("New Scene created");
+}
+
+bool EditorLayer::OpenScene(const std::filesystem::path &filepath) {
+  if (filepath.empty()) {
+    return false;
+  }
+
+  if (m_InPlaySession) {
+    m_context.playState = ScenePlayState::Edit;
+    OnSceneStop();
+  }
+
+  SceneSerializer serializer(m_scene);
+  if (!serializer.Deserialize(filepath)) {
+    ELYSIUM_ERROR("Editor: Failed to open scene '{}'", filepath.string());
+    return false;
+  }
+
+  m_CurrentScenePath = filepath;
+  m_EditorSceneSnapshot.clear();
+  m_context.selectedEntity = nullptr;
+  m_context.history.Clear();
+  SetActiveScene(&m_scene);
+  ELYSIUM_INFO("Opened Scene: {}", filepath.string());
+  return true;
+}
+
+void EditorLayer::OpenSceneDialog() {
+  const std::vector<FileDialogFilter> filters = {
+      {"Elysium Scene (*.elyscene)", "*.elyscene"}};
+  auto selectedFile = FileDialog::OpenFile(
+      "Open Elysium Scene", GetDefaultScenesDirectory(), filters);
+  if (selectedFile.has_value()) {
+    OpenScene(*selectedFile);
+  }
+}
+
+bool EditorLayer::SaveSceneToPath(const std::filesystem::path &filepath) {
+  if (filepath.empty()) {
+    return false;
+  }
+
+  std::filesystem::path targetPath = filepath;
+  if (targetPath.extension() != ".elyscene") {
+    targetPath += ".elyscene";
+  }
+
+  if (m_scene.name.empty() || m_scene.name == "Untitled") {
+    m_scene.name = targetPath.stem().string();
+  }
+
+  SceneSerializer serializer(m_scene);
+  if (!serializer.Serialize(targetPath)) {
+    ELYSIUM_ERROR("Editor: Failed to save scene to '{}'", targetPath.string());
+    return false;
+  }
+
+  m_CurrentScenePath = targetPath;
+  AssetManager::Get().RegisterAsset(targetPath, AssetType::Scene);
+  if (auto project = Project::GetActive()) {
+    if (project->GetConfig().StartScenePath.empty()) {
+      project->SetStartScene(targetPath, true);
+    }
+  }
+
+  ELYSIUM_INFO("Scene saved to '{}'", targetPath.string());
+  return true;
+}
+
+bool EditorLayer::SaveScene() {
+  if (!m_CurrentScenePath.empty()) {
+    return SaveSceneToPath(m_CurrentScenePath);
+  }
+  return SaveSceneAs();
+}
+
+bool EditorLayer::SaveSceneAs() {
+  std::filesystem::path defaultPath = m_CurrentScenePath;
+  if (defaultPath.empty()) {
+    const std::string baseName =
+        (m_scene.name.empty() ? std::string("Untitled") : m_scene.name) +
+        ".elyscene";
+    defaultPath = GetDefaultScenesDirectory() / baseName;
+  }
+
+  const std::vector<FileDialogFilter> filters = {
+      {"Elysium Scene (*.elyscene)", "*.elyscene"}};
+  auto selectedFile =
+      FileDialog::SaveFile("Save Elysium Scene As", defaultPath, filters);
+  if (!selectedFile.has_value()) {
+    return false;
+  }
+
+  return SaveSceneToPath(*selectedFile);
+}
+
+void EditorLayer::OnScenePlay() {
+  SceneSerializer serializer(m_scene);
+  m_EditorSceneSnapshot = serializer.SerializeToString();
+  m_InPlaySession = true;
+  m_context.history.SetLocked(true);
+  m_activeSceneBeforePlay = GetActiveScene();
+  SetActiveScene(&m_scene);
+  m_context.runtimeScene = nullptr;
+
+  if (m_gamePreview) {
+    m_gamePreview->isOpen = true;
+    m_gamePreview->RequestFocus();
+  }
+}
+
+void EditorLayer::OnSceneStop() {
+  const UUID selectedUUID =
+      m_context.selectedEntity ? m_context.selectedEntity->GetUUID() : UUID(0);
+  m_context.selectedEntity = nullptr;
+
+  if (!m_EditorSceneSnapshot.empty()) {
+    SceneSerializer serializer(m_scene);
+    if (!serializer.DeserializeFromString(m_EditorSceneSnapshot)) {
+      ELYSIUM_ERROR("Editor: Failed to restore pre-play scene snapshot!");
+    }
+  }
+  m_EditorSceneSnapshot.clear();
+
+  if (selectedUUID != 0) {
+    auto it = m_scene.m_EntityMap.find(selectedUUID);
+    if (it != m_scene.m_EntityMap.end()) {
+      m_context.selectedEntity = it->second;
+    }
+  }
+
+  SetActiveScene(m_activeSceneBeforePlay ? m_activeSceneBeforePlay : &m_scene);
+  m_activeSceneBeforePlay = nullptr;
+  m_context.runtimeScene = nullptr;
+  m_InPlaySession = false;
+  m_context.history.SetLocked(false);
+}
+
+void EditorLayer::ResetWorkspaceScene() {
+  m_InPlaySession = false;
+  m_EditorSceneSnapshot.clear();
+  m_CurrentScenePath.clear();
+  m_context.openSceneRequested = false;
+  m_context.pendingOpenScenePath.clear();
   m_activeSceneBeforePlay = nullptr;
   m_context.runtimeScene = nullptr;
   m_context.playState = ScenePlayState::Edit;
@@ -459,6 +654,7 @@ void EditorLayer::ResetWorkspaceScene() {
   m_context.gameCamera.Reset();
 
   m_scene.Clear();
+  m_scene.name = "Untitled";
   m_scene.physicsWorld.gravity = Vec3(0.0f, 9.81f, 0.0f);
   m_scene.physicsWorld.boundaryRotation = 0.0f;
   SetActiveScene(&m_scene);
@@ -598,22 +794,20 @@ bool EditorLayer::CreateNewProject(const NewProjectRequest &request,
 
   ResetWorkspaceScene();
 
-  // Write default Main.elyscene
+  // Write default Main.elyscene using SceneSerializer
   const std::filesystem::path mainScenePath = scenesDir / "Main.elyscene";
   {
-    std::ofstream sceneOut(mainScenePath);
-    if (!sceneOut.is_open()) {
+    Scene initialScene;
+    initialScene.name = "Main";
+    initialScene.physicsWorld.gravity = Vec3(0.0f, 9.81f, 0.0f);
+    SceneSerializer sceneSerializer(initialScene);
+    if (!sceneSerializer.Serialize(mainScenePath)) {
       if (outError) {
         *outError = "Failed to write default scene '" + mainScenePath.string() +
                     "'";
       }
       return false;
     }
-    sceneOut << "# Elysium Engine Scene File\n";
-    sceneOut << "# Version: 1.0\n";
-    sceneOut << "Scene: Main\n";
-    sceneOut << "Gravity: [0.0, 9.81, 0.0]\n";
-    sceneOut << "Entities: []\n";
   }
 
   // Build ProjectConfig & serialize .elyproj
@@ -716,6 +910,13 @@ void EditorLayer::OnProjectLoaded() {
     ImGui::LoadIniSettingsFromDisk(m_ImGuiIniPath.c_str());
   } else {
     m_ResetLayoutScheduled = true;
+  }
+
+  // 4. Automatically load StartScene if configured and present on disk
+  std::error_code ec;
+  const std::filesystem::path startScenePath = project->GetStartSceneFileSystemPath();
+  if (!startScenePath.empty() && std::filesystem::exists(startScenePath, ec)) {
+    OpenScene(startScenePath);
   }
 
   ELYSIUM_INFO("Editor: Switched to Project '{}' ({})", config.Name, config.ProjectDirectory.string());
@@ -887,21 +1088,31 @@ void EditorLayer::RenderMenuBar(Scene &scene) {
       }
       ImGui::Separator();
 
-      if (ImGui::MenuItem("New Scene", "Ctrl+N")) {
-        scene.Clear();
-        scene.physicsWorld.boundaryRotation = 0.0f;
-        m_context.selectedEntity = nullptr;
-        m_context.history.Clear();
-        ELYSIUM_INFO("New Scene created");
+      const bool isEditMode = (m_context.playState == ScenePlayState::Edit);
+      if (ImGui::MenuItem("New Scene", "Ctrl+N", false, isEditMode)) {
+        NewScene();
       }
-      if (ImGui::MenuItem("Open Scene...", "Ctrl+O")) {
-        ELYSIUM_INFO("Open Scene dialog requested");
+      if (ImGui::MenuItem("Open Scene...", "Ctrl+O", false, isEditMode)) {
+        OpenSceneDialog();
       }
-      if (ImGui::MenuItem("Save Scene", "Ctrl+S")) {
-        ELYSIUM_INFO("Scene saved");
+      if (ImGui::MenuItem("Save Scene", "Ctrl+S", false, isEditMode)) {
+        SaveScene();
       }
-      if (ImGui::MenuItem("Save Scene As...", "Ctrl+Shift+S")) {
-        ELYSIUM_INFO("Scene saved as...");
+      if (ImGui::MenuItem("Save Scene As...", "Ctrl+Shift+S", false, isEditMode)) {
+        SaveSceneAs();
+      }
+      if (ImGui::MenuItem("Set as Start Scene", nullptr, false,
+                          isEditMode && Project::GetActive() != nullptr)) {
+        if (m_CurrentScenePath.empty()) {
+          SaveSceneAs();
+        }
+        if (!m_CurrentScenePath.empty()) {
+          if (auto project = Project::GetActive()) {
+            project->SetStartScene(m_CurrentScenePath, true);
+            ELYSIUM_INFO("Updated project StartScene to '{}'",
+                         project->GetConfig().StartScenePath.generic_string());
+          }
+        }
       }
       ImGui::Separator();
       if (ImGui::MenuItem("Exit", "Alt+F4")) {
@@ -1197,10 +1408,12 @@ void EditorLayer::Shutdown() {
   m_contentBrowser = nullptr;
   m_spriteEditor = nullptr;
   m_projectHubPanel.reset();
-  if (m_runtimeScene) {
+  if (m_InPlaySession) {
     SetActiveScene(m_activeSceneBeforePlay);
-    m_runtimeScene.reset();
+    m_InPlaySession = false;
   }
+  m_EditorSceneSnapshot.clear();
+  m_activeSceneBeforePlay = nullptr;
   m_context.runtimeScene = nullptr;
   if (m_appWindow) {
     m_appWindow->ResetMouseCursor();

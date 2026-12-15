@@ -82,9 +82,20 @@ public:
 
   bool OnKeyPressed(KeyPressedEvent &e);
 
+  void NewScene();
+  bool OpenScene(const std::filesystem::path &filepath);
+  void OpenSceneDialog();
+  bool SaveScene();
+  bool SaveSceneAs();
+  void OnScenePlay();
+  void OnSceneStop();
+
   void ResetWorkspaceScene();
   bool InitImGui(sf::RenderWindow &window);
   void ApplyPendingWindowReconfigure();
+
+  std::filesystem::path GetDefaultScenesDirectory() const;
+  bool SaveSceneToPath(const std::filesystem::path &filepath);
 
   enum class PendingWindowMode { None, ProjectHub, Workspace };
 
@@ -107,7 +118,9 @@ public:
   char m_OpenProjectPathBuffer[512] = "";
 
   Scene m_scene;
-  std::unique_ptr<Scene> m_runtimeScene; // Simulated copy of m_scene in Play
+  std::filesystem::path m_CurrentScenePath;
+  std::string m_EditorSceneSnapshot;
+  bool m_InPlaySession = false;
   ToolbarPanel *m_toolbar = nullptr;
   SceneViewportPanel *m_sceneViewport = nullptr;
   GamePreviewPanel *m_gamePreview = nullptr;

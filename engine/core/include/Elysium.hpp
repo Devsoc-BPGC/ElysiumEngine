@@ -19,6 +19,7 @@
 #include "Project.hpp"
 #include "ProjectSerializer.hpp"
 #include "Scene.hpp"
+#include "SceneSerializer.hpp"
 #include "Timestep.hpp"
 #include "UUID.hpp"
 

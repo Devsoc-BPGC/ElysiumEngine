@@ -1,6 +1,8 @@
 #include "elypch.hpp"
 #include "Project.hpp"
 #include "ProjectSerializer.hpp"
+#include "Scene.hpp"
+#include "SceneSerializer.hpp"
 
 namespace Elysium {
 
@@ -50,6 +52,16 @@ std::shared_ptr<Project> Project::NewProject(const std::filesystem::path &projec
 
   std::filesystem::path scenesDir = assetsDir / "Scenes";
   std::filesystem::create_directories(scenesDir, ec);
+
+  // Create default start scene if it does not already exist
+  const std::filesystem::path defaultScenePath = scenesDir / "Default.elyscene";
+  if (!std::filesystem::exists(defaultScenePath, ec)) {
+    Scene defaultScene;
+    defaultScene.name = "Default";
+    defaultScene.physicsWorld.gravity = Vec3(0.0f, 9.81f, 0.0f);
+    SceneSerializer sceneSerializer(defaultScene);
+    sceneSerializer.Serialize(defaultScenePath);
+  }
 
   // Save the .elyproj file
   std::filesystem::path projectFilePath = canonicalDir / (config.Name + ".elyproj");
@@ -101,9 +113,79 @@ bool Project::SaveActiveProject() {
     return false;
   }
 
-  const auto &config = s_ActiveProject->GetConfig();
-  std::filesystem::path projectFilePath = config.ProjectDirectory / (config.Name + ".elyproj");
-  return SaveActiveProject(projectFilePath);
+  return s_ActiveProject->Save();
+}
+
+std::filesystem::path Project::GetStartSceneFileSystemPath() const {
+  if (m_Config.StartScenePath.empty()) {
+    return {};
+  }
+  if (m_Config.StartScenePath.is_absolute()) {
+    return m_Config.StartScenePath;
+  }
+
+  std::error_code ec;
+  std::filesystem::path assetRelative = GetAssetDirectory() / m_Config.StartScenePath;
+  if (std::filesystem::exists(assetRelative, ec)) {
+    return assetRelative;
+  }
+
+  std::filesystem::path projectRelative = m_Config.ProjectDirectory / m_Config.StartScenePath;
+  if (std::filesystem::exists(projectRelative, ec)) {
+    return projectRelative;
+  }
+
+  return assetRelative;
+}
+
+bool Project::SetStartScene(const std::filesystem::path &scenePath, bool saveProject) {
+  if (scenePath.empty()) {
+    return false;
+  }
+
+  std::error_code ec;
+  std::filesystem::path absScene = std::filesystem::absolute(scenePath, ec).lexically_normal();
+  std::filesystem::path absAssets = std::filesystem::absolute(GetAssetDirectory(), ec).lexically_normal();
+  std::filesystem::path relToAssets = std::filesystem::relative(absScene, absAssets, ec);
+
+  if (!ec && !relToAssets.empty() && relToAssets.generic_string().rfind("..", 0) != 0) {
+    m_Config.StartScenePath = relToAssets.generic_string();
+  } else {
+    m_Config.StartScenePath = scenePath.lexically_normal().generic_string();
+  }
+
+  if (saveProject) {
+    return Save();
+  }
+  return true;
+}
+
+bool Project::LoadStartScene(Scene &outScene) const {
+  const std::filesystem::path startScenePath = GetStartSceneFileSystemPath();
+  std::error_code ec;
+  if (startScenePath.empty() || !std::filesystem::exists(startScenePath, ec)) {
+    ELYSIUM_CORE_WARN("Project::LoadStartScene: Start scene not found: '{}'",
+                      startScenePath.string());
+    return false;
+  }
+
+  SceneSerializer serializer(outScene);
+  return serializer.Deserialize(startScenePath);
+}
+
+bool Project::Save() {
+  std::filesystem::path projectFilePath = m_Config.ProjectFilePath;
+  if (projectFilePath.empty()) {
+    projectFilePath = m_Config.ProjectDirectory / (m_Config.Name + ".elyproj");
+  }
+  if (projectFilePath.empty()) {
+    ELYSIUM_CORE_ERROR("Project::Save: No project file path configured!");
+    return false;
+  }
+
+  m_Config.ProjectFilePath = projectFilePath;
+  ProjectSerializer serializer(shared_from_this());
+  return serializer.Serialize(projectFilePath);
 }
 
 bool Project::SaveActiveProject(const std::filesystem::path &projectFilePath) {

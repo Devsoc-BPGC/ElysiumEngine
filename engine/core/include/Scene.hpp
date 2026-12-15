@@ -6,11 +6,13 @@
 #include "UUID.hpp"
 #include "Texture.hpp"
 #include <memory>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 class Scene {
 public:
+  std::string name = "Untitled";
   std::vector<std::shared_ptr<GameObject>> objects;
   std::unordered_map<Elysium::UUID, std::shared_ptr<GameObject>> m_EntityMap;
   std::vector<std::shared_ptr<const Texture>> textures;

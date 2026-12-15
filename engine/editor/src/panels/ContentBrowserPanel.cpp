@@ -568,6 +568,15 @@ void ContentBrowserPanel::RenderThumbnailItem(EditorContext &context,
     }
   };
 
+  auto openSceneAsset = [&](const std::filesystem::path &scenePath) {
+    AssetManager::Get().RegisterAsset(scenePath, AssetType::Scene);
+    context.pendingOpenScenePath = scenePath;
+    context.openSceneRequested = true;
+    if (context.onOpenScene) {
+      context.onOpenScene(scenePath);
+    }
+  };
+
   // Navigation or Activation on Double Click
   if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
     if (isDirectory) {
@@ -579,17 +588,35 @@ void ContentBrowserPanel::RenderThumbnailItem(EditorContext &context,
                    filename, static_cast<uint64_t>(handle));
       if (type == AssetType::Texture) {
         openTextureInSpriteEditor(itemPath);
+      } else if (type == AssetType::Scene) {
+        openSceneAsset(itemPath);
       }
     }
   }
 
-  // Context menu for texture assets
-  if (!isDirectory && GetAssetTypeFromPath(itemPath) == AssetType::Texture) {
-    if (ImGui::BeginPopupContextItem()) {
-      if (ImGui::MenuItem("Open in Sprite Editor")) {
-        openTextureInSpriteEditor(itemPath);
+  // Context menu for texture and scene assets
+  if (!isDirectory) {
+    const AssetType itemType = GetAssetTypeFromPath(itemPath);
+    if (itemType == AssetType::Texture) {
+      if (ImGui::BeginPopupContextItem()) {
+        if (ImGui::MenuItem("Open in Sprite Editor")) {
+          openTextureInSpriteEditor(itemPath);
+        }
+        ImGui::EndPopup();
       }
-      ImGui::EndPopup();
+    } else if (itemType == AssetType::Scene) {
+      if (ImGui::BeginPopupContextItem()) {
+        if (ImGui::MenuItem("Open Scene")) {
+          openSceneAsset(itemPath);
+        }
+        if (ImGui::MenuItem("Set as Start Scene", nullptr, false,
+                            Project::GetActive() != nullptr)) {
+          if (auto project = Project::GetActive()) {
+            project->SetStartScene(itemPath, true);
+          }
+        }
+        ImGui::EndPopup();
+      }
     }
   }
 
