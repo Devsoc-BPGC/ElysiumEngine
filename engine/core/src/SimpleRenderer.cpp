@@ -433,7 +433,7 @@ void SimpleRenderer::Render(sf::RenderTarget &target, Scene &scene,
   }
 
   // Draw selection highlight for the active selected entity
-  if (selectedEntity && selectedEntity->active) {
+  if (drawSelectionHighlight && selectedEntity && selectedEntity->active) {
     DrawSelectionHighlight(target, *selectedEntity, ptm);
   }
 }
